@@ -1,0 +1,21 @@
+// Checks the WebAssembly build: node web/test.mjs
+import { readFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+const module = await WebAssembly.compile(await readFile(new URL("../docs/router.wasm", import.meta.url)));
+const imports = {};
+for (const { module: m, name } of WebAssembly.Module.imports(module)) (imports[m] ??= {})[name] = () => 0;
+const r = (await WebAssembly.instantiate(module, imports)).exports;
+r._initialize();
+r.reset(4);
+for (const [a, b, c] of [[1, 2, 1], [2, 3, 1], [3, 4, 1], [4, 1, 5], [1, 3, 10]]) r.set_link(a, b, c);
+const ip = (n) => ((10 << 24) | (n << 8) | 77) >>> 0;
+assert.equal(r.compute(1, 0), 3);
+assert.deepEqual([r.cost_to(3), r.hop_to(3), r.lookup(1, ip(3))], [2, 2, 2]);
+r.set_link(2, 3, 0);
+r.compute(1, 0);
+assert.deepEqual([r.cost_to(3), r.hop_to(3), r.lookup(1, ip(3))], [6, 4, 4]);
+r.compute(1, 1);
+assert.deepEqual([r.cost_to(3), r.hop_to(3)], [1, 3]);
+assert.equal(r.lookup(1, ip(1)), 1);
+assert.equal(r.lookup(1, ip(99)), -1);
+console.log("wasm tests passed", WebAssembly.Module.imports(module).map((i) => i.name).join(" "));

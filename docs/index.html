@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Mini Router: cut a link, watch the route change</title>
+<meta name="description" content="A routing simulator in C++17, compiled to WebAssembly. Cut links and see link-state and RIP-style routing find another way.">
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--ink:#17202b;--mute:#5b6776;--line:#c9d1db;--path:#0b6bcb;--cut:#c2372e;--node:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#10151c;--panel:#18202a;--ink:#e8edf3;--mute:#9aa7b6;--line:#3b4858;--path:#5cb0ff;--cut:#ff8178;--node:#223040}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:960px;margin:0 auto;padding:24px 16px 40px}
+h1{font-size:1.6rem;line-height:1.2;margin:0 0 6px}
+p{margin:0 0 16px;color:var(--mute);max-width:65ch}
+.layout{display:grid;gap:20px;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+@media (max-width:760px){.layout{grid-template-columns:minmax(0,1fr)}}
+svg{display:block;width:100%;height:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.wire{stroke:var(--line);stroke-width:4}
+.on .wire{stroke:var(--path);stroke-width:6}
+.cut .wire{stroke:var(--cut);stroke-dasharray:4 10;stroke-linecap:round}
+.hit{stroke:transparent;stroke-width:30}
+.link,.node{cursor:pointer;outline:none}
+.link:focus-visible .wire,.node:focus-visible circle{stroke:var(--ink);stroke-width:7}
+.link rect{fill:var(--panel);stroke:var(--line)}
+.cut rect{stroke:var(--cut)}
+.node circle{fill:var(--node);stroke:var(--ink);stroke-width:2.5}
+.node.self circle{fill:var(--path);stroke:var(--path)}
+.node.lost circle{stroke:var(--cut);stroke-dasharray:5 5}
+svg text{fill:var(--ink);font-size:17px;font-weight:600;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+.node.self text{fill:var(--bg)}
+fieldset{border:0;padding:0;margin:0 0 14px;display:flex;gap:18px;flex-wrap:wrap}
+legend{font-weight:600;margin-bottom:4px;padding:0}
+label{display:inline-flex;gap:6px;align-items:center;min-height:32px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+caption{text-align:left;font-weight:600;padding-bottom:4px}
+th,td{text-align:left;padding:7px 8px 7px 0;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:500;font-size:.9rem}
+.lost-row td{color:var(--cut)}
+form{margin:18px 0 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+form label{flex-basis:100%;font-weight:600}
+input[type=text]{flex:1 1 150px;min-width:0}
+input[type=text],button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;min-height:42px}
+button{cursor:pointer}button:hover{border-color:var(--ink)}
+output{flex-basis:100%;min-height:1.5em}
+.row{margin:10px 0 0;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center;color:var(--mute);font-size:.95rem}
+footer{margin-top:28px;border-top:1px solid var(--line);padding-top:16px}
+a{color:var(--path)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Cut a link, watch the route change</h1>
+  <p>Select a link to cut or repair it. Select a router to see the network from its side. Blue links are the paths it uses.</p>
+  <div class="layout">
+    <div>
+      <svg id="map" viewBox="0 0 600 420" role="group" aria-label="Network of six routers"></svg>
+      <div class="row"><span>Numbers on links are costs.</span><button id="repair" type="button">Repair all links</button></div>
+    </div>
+    <div>
+      <fieldset id="mode">
+        <legend>How routes are chosen</legend>
+        <label><input type="radio" name="mode" value="0" checked> Link state (like OSPF): lowest cost</label>
+        <label><input type="radio" name="mode" value="1"> Distance vector (like RIP): fewest hops</label>
+      </fieldset>
+      <table><caption id="cap"></caption>
+        <thead><tr><th>Network</th><th>Next hop</th><th id="metric">Cost</th></tr></thead><tbody id="routes" aria-live="polite"></tbody></table>
+      <form id="lookup">
+        <label for="ip">Where does a packet go next?</label>
+        <input id="ip" type="text" value="10.0.4.25" inputmode="decimal" autocomplete="off" spellcheck="false">
+        <button type="submit">Look up</button>
+        <output id="answer" for="ip"></output>
+      </form>
+    </div>
+  </div>
+  <footer>
+    <p>The routes come from the project's C++ code, compiled to WebAssembly and running in this page. The full program also runs each router in its own thread and floods updates between them. The browser version skips that step. It is a learning project and does not speak the real OSPF or RIP protocols.</p>
+    <p><a href="https://github.com/2311Srajan/mini-router">Code and tests</a> · Built by Srajan Mishra</p>
+  </footer>
+</main>
+<script type="module">
+const NODES = { 1: [80, 210], 2: [215, 75], 3: [215, 345], 4: [385, 75], 5: [385, 345], 6: [520, 210] };
+const LINKS = [[1, 2, 2], [1, 3, 5], [2, 3, 1], [2, 4, 8], [3, 5, 2], [4, 5, 1], [4, 6, 2], [5, 6, 7]]
+  .map(([a, b, cost]) => ({ a, b, cost, up: true }));
+const $ = (id) => document.getElementById(id);
+const el = (name, attrs, parent, text) => {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", name);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  parent?.append(e);
+  return e;
+};
+let engine, self = 1;
+
+async function load() {
+  const module = await WebAssembly.compile(await (await fetch("router.wasm")).arrayBuffer());
+  const imports = {};
+  for (const i of WebAssembly.Module.imports(module)) (imports[i.module] ??= {})[i.name] = () => 0;
+  engine = (await WebAssembly.instantiate(module, imports)).exports;
+  engine._initialize();
+  engine.reset(Object.keys(NODES).length);
+  for (const l of LINKS) engine.set_link(l.a, l.b, l.cost);
+}
+
+const pressable = (g, action) => {
+  g.setAttribute("tabindex", 0);
+  g.setAttribute("role", "button");
+  g.addEventListener("click", action);
+  g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); action(); } });
+};
+
+function draw() {
+  for (const l of LINKS) {
+    const [x1, y1] = NODES[l.a], [x2, y2] = NODES[l.b], x = (x1 + x2) / 2, y = (y1 + y2) / 2;
+    l.g = el("g", { class: "link" }, $("map"));
+    el("line", { class: "wire", x1, y1, x2, y2 }, l.g);
+    el("line", { class: "hit", x1, y1, x2, y2 }, l.g);
+    el("rect", { x: x - 16, y: y - 14, width: 32, height: 28, rx: 6 }, l.g);
+    l.label = el("text", { x, y }, l.g);
+    pressable(l.g, () => { setLink(l, !l.up); update(); });
+  }
+  for (const id in NODES) {
+    const [cx, cy] = NODES[id];
+    const g = el("g", { class: "node", id: "n" + id }, $("map"));
+    el("circle", { cx, cy, r: 27 }, g);
+    el("text", { x: cx, y: cy }, g, "R" + id);
+    pressable(g, () => { self = +id; update(); });
+  }
+}
+
+function setLink(l, up) {
+  l.up = up;
+  engine.set_link(l.a, l.b, up ? l.cost : 0);
+}
+
+const mode = () => +document.querySelector("[name=mode]:checked").value;
+
+// Follow next hops router by router, the way a packet travels.
+function usedLinks() {
+  const used = new Set();
+  for (const dest of Object.keys(NODES).map(Number)) {
+    for (let at = self, steps = 0; at !== dest && steps < 10; steps++) {
+      engine.compute(at, mode());
+      const hop = engine.hop_to(dest);
+      if (hop < 0) break;
+      used.add(LINKS.find((l) => (l.a === at && l.b === hop) || (l.b === at && l.a === hop)));
+      at = hop;
+    }
+  }
+  engine.compute(self, mode());
+  return used;
+}
+
+function update() {
+  const used = usedLinks();
+  for (const l of LINKS) {
+    l.g.setAttribute("class", "link" + (l.up ? "" : " cut") + (used.has(l) ? " on" : ""));
+    l.label.textContent = l.up ? l.cost : "×";
+    l.g.setAttribute("aria-label", `Link R${l.a} to R${l.b}, cost ${l.cost}, ${l.up ? "up. Cut it" : "cut. Repair it"}`);
+  }
+  $("cap").textContent = `Routes from R${self}`;
+  $("metric").textContent = mode() ? "Hops" : "Cost";
+  $("routes").replaceChildren();
+  for (const id of Object.keys(NODES).map(Number)) {
+    const cost = engine.cost_to(id), lost = id !== self && cost < 0;
+    $("n" + id).setAttribute("class", "node" + (id === self ? " self" : "") + (lost ? " lost" : ""));
+    $("n" + id).setAttribute("aria-label", `Router ${id}${id === self ? ", selected" : lost ? ", unreachable" : ""}`);
+    if (id === self) continue;
+    const row = $("routes").insertRow();
+    row.className = lost ? "lost-row" : "";
+    for (const t of [`10.0.${id}.0/24`, lost ? "no route" : "R" + engine.hop_to(id), lost ? "–" : cost]) row.insertCell().textContent = t;
+  }
+  lookup();
+}
+
+function lookup() {
+  const parts = $("ip").value.trim().split(".");
+  if (parts.length !== 4 || !parts.every((p) => /^\d{1,3}$/.test(p) && +p < 256)) {
+    $("answer").textContent = "Enter an IPv4 address, such as 10.0.4.25.";
+    return;
+  }
+  const hop = engine.lookup(self, parts.reduce((n, p) => n * 256 + +p, 0) | 0);
+  $("answer").textContent = hop < 0 ? `R${self} has no route, so it drops the packet.`
+    : hop === self ? `R${self} delivers it: the address is on its own network.` : `R${self} sends it to R${hop}.`;
+}
+
+try {
+  await load();
+  draw();
+  update();
+  $("mode").addEventListener("change", update);
+  $("repair").addEventListener("click", () => { for (const l of LINKS) setLink(l, true); update(); });
+  $("lookup").addEventListener("submit", (e) => { e.preventDefault(); lookup(); });
+} catch (e) {
+  $("cap").textContent = "The demo could not load. Reload the page, or run the program from the code link below.";
+  console.error(e);
+}
+</script>
+</body>
+</html>

@@ -12,3 +12,8 @@ jobs:
       - run: sudo sysctl vm.mmap_rnd_bits=28   # ThreadSanitizer needs this on newer kernels
       - run: cmake -S . -B build -DSANITIZE="${{ matrix.sanitize }}" && cmake --build build -j
       - run: ctest --test-dir build --output-on-failure
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node web/test.mjs
