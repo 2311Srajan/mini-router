@@ -1,0 +1,14 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitize: ["", "thread", "address,undefined"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo sysctl vm.mmap_rnd_bits=28   # ThreadSanitizer needs this on newer kernels
+      - run: cmake -S . -B build -DSANITIZE="${{ matrix.sanitize }}" && cmake --build build -j
+      - run: ctest --test-dir build --output-on-failure
